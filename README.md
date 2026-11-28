@@ -14,6 +14,12 @@ A powerful, AI-driven desktop application built for professional DJs and music e
 - **🎨 Premium UI/UX:** A stunning dark-mode interface with glassmorphism, dynamic gradients, and a beautiful animated splash screen.
 - **💽 Native Windows Installer:** A completely automated pipeline (`fix-symlinks.js`) that safely bundles native modules (like Prisma) into a portable, standalone `.exe` without EPERM errors.
 
+### Importing playlists and albums
+
+Paste a link into **Build Playlist** to add tracks to your set, or use **Downloader** to export a ZIP. Supported links include Spotify, YouTube, YouTube Music, Apple Music, and SoundCloud playlists, Bandcamp albums, Mixcloud playlists, and album or song pages on `pagalworld.is`.
+
+SoundCloud, Bandcamp, and Mixcloud audio uses FFmpeg. Put FFmpeg on your PATH or set `FFMPEG_PATH` to its executable. Pagalworld supplies track titles and artists, which the app uses to look up audio on YouTube.
+
 ---
 
 ## 🛠️ Tech Stack

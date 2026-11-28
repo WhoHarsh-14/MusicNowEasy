@@ -21,13 +21,14 @@ export function useCurate() {
     abortControllerRef.current = abortController;
 
     try {
-      const res = await fetch('/api/curate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query, count }),
-        signal: abortController.signal,
-      });
-
+      const res = /^https?:\/\//i.test(query.trim())
+        ? await fetch(`/api/download-playlist?url=${encodeURIComponent(query.trim())}`, { signal: abortController.signal })
+        : await fetch('/api/curate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query, count }),
+            signal: abortController.signal,
+          });
       if (!res.ok) throw new Error('Failed to curate');
       if (!res.body) throw new Error('No body returned');
 

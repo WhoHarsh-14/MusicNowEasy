@@ -126,33 +126,27 @@ export async function downloadPlaylist(
       try {
         activeSongIds.push(song.id);
 
-        // The backend /api/stream route has been upgraded to pipe yt-dlp directly.
-        // Electron's webSecurity is disabled, allowing us to fetch the direct URL.
-        // We MUST use &resolve=true to get the raw URL instead of a redirect.
-        let resolveUrl = song.audioUrl;
-        if (song.audioUrl.includes('/api/stream')) {
-          resolveUrl = `${song.audioUrl}&resolve=true`;
-        }
-
-        let directUrl = '';
-        let resolveRetries = 5;
-        while (resolveRetries > 0) {
-          if (signal?.aborted) break;
-          try {
-            const resolveRes = await fetch(resolveUrl, { signal });
-            if (resolveRes.ok) {
-              const resolveData = await resolveRes.json();
-              directUrl = resolveData.url;
-              if (directUrl) break;
+        const nativeSource = song.audioUrl.startsWith('/api/source-audio?');
+        let directUrl = song.audioUrl;
+        if (!nativeSource) {
+          directUrl = '';
+          const resolveUrl = song.audioUrl.includes('/api/stream')
+            ? song.audioUrl + '&resolve=true'
+            : song.audioUrl;
+          for (let attempt = 0; attempt < 5 && !signal?.aborted; attempt++) {
+            try {
+              const response = await fetch(resolveUrl, { signal });
+              if (response.ok) {
+                directUrl = (await response.json()).url;
+                if (directUrl) break;
+              }
+            } catch (error) {
+              console.warn(`Resolve failed for ${song.title}`, error);
             }
-          } catch (err) {
-            console.warn(`Resolve failed for ${song.title}, retrying...`, err);
+            if (attempt < 4) await new Promise(resolve => setTimeout(resolve, 3000));
           }
-          resolveRetries--;
-          if (resolveRetries > 0) await new Promise(r => setTimeout(r, 3000));
+          if (!directUrl) throw new Error('Failed to extract direct URL after retries');
         }
-
-        if (!directUrl) throw new Error('Failed to extract direct URL after retries');
 
         let offset = 0;
         const CHUNK_SIZE = 1024 * 1024; // 1MB chunks
@@ -161,72 +155,87 @@ export async function downloadPlaylist(
         let streamClosed = false;
 
         try {
-          // Loop to download the file in 1MB chunks.
-          // YouTube heavily throttles continuous streams to 0.1 MB/s (playback speed).
-          // By requesting chunks using the 'Range' header, we bypass the throttle 
-          // and download at 10-50 MB/s!
-          while (true) {
-            if (signal?.aborted) break;
-
-            const end = offset + CHUNK_SIZE - 1;
-            let chunkRes: Response | null = null;
-            let chunkRetries = 5;
-            let success = false;
-
-            while (chunkRetries > 0) {
-              if (signal?.aborted) break;
-              try {
-                chunkRes = await fetch(directUrl, {
-                  headers: { 'Range': `bytes=${offset}-${end}` },
-                  signal
-                });
-
-                if (chunkRes.ok || chunkRes.status === 416) {
-                  success = true;
-                  break;
+          if (nativeSource) {
+            const response = await fetch(directUrl, { signal });
+            if (!response.ok || !response.body) throw new Error('Source audio unavailable');
+            const reader = response.body.getReader();
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (!value.length) continue;
+                if (firstChunk) {
+                  zip.add(entry);
+                  firstChunk = false;
                 }
-              } catch (err) {
-                console.warn(`Chunk fetch failed for ${song.title} at offset ${offset}, retrying...`, err);
+                entry.push(value);
+                bytesReceived += value.length;
+                if (Date.now() - lastUpdateTime > 80) {
+                  lastUpdateTime = Date.now();
+                  emitProgress(song.title);
+                }
               }
-              chunkRetries--;
-              if (chunkRetries > 0) await new Promise(r => setTimeout(r, 2000));
+            } finally {
+              reader.releaseLock();
             }
-
-            if (!success || !chunkRes) {
-               throw new Error(`Chunk failed completely after 5 retries`);
-            }
-
-            // 416 means Range Not Satisfiable (we read past the end of the file)
-            if (chunkRes.status === 416) {
-               break;
-            }
-
-            const buffer = await chunkRes.arrayBuffer();
-            const chunkArray = new Uint8Array(buffer);
-
-            if (firstChunk) {
-              if (chunkArray.length === 0) {
-                throw new Error('Stream empty');
+          } else {
+            // Loop to download the file in 1MB chunks.
+            // YouTube heavily throttles continuous streams to 0.1 MB/s (playback speed).
+            // By requesting chunks using the 'Range' header, we bypass the throttle
+            // and download at 10-50 MB/s!
+            while (true) {
+              if (signal?.aborted) break;
+              const end = offset + CHUNK_SIZE - 1;
+              let chunkRes: Response | null = null;
+              let chunkRetries = 5;
+              let success = false;
+              while (chunkRetries > 0) {
+                if (signal?.aborted) break;
+                try {
+                  chunkRes = await fetch(directUrl, {
+                    headers: { 'Range': `bytes=${offset}-${end}` },
+                    signal
+                  });
+                  if (chunkRes.ok || chunkRes.status === 416) {
+                    success = true;
+                    break;
+                  }
+                } catch (err) {
+                  console.warn(`Chunk fetch failed for ${song.title} at offset ${offset}, retrying...`, err);
+                }
+                chunkRetries--;
+                if (chunkRetries > 0) await new Promise(r => setTimeout(r, 2000));
               }
-              zip.add(entry);
-              firstChunk = false;
-            }
-
-            if (chunkArray.length > 0) {
-              entry.push(chunkArray);
-              bytesReceived += chunkArray.length;
-              offset += chunkArray.length;
-
-              const now = Date.now();
-              if (now - lastUpdateTime > 80) {
-                lastUpdateTime = now;
-                emitProgress(song.title);
+              if (!success || !chunkRes) {
+                 throw new Error(`Chunk failed completely after 5 retries`);
               }
-            }
-
-            // If we received less than we asked for, we've hit the end of the file!
-            if (chunkArray.length < CHUNK_SIZE) {
-               break;
+              // 416 means Range Not Satisfiable (we read past the end of the file)
+              if (chunkRes.status === 416) {
+                 break;
+              }
+              const buffer = await chunkRes.arrayBuffer();
+              const chunkArray = new Uint8Array(buffer);
+              if (firstChunk) {
+                if (chunkArray.length === 0) {
+                  throw new Error('Stream empty');
+                }
+                zip.add(entry);
+                firstChunk = false;
+              }
+              if (chunkArray.length > 0) {
+                entry.push(chunkArray);
+                bytesReceived += chunkArray.length;
+                offset += chunkArray.length;
+                const now = Date.now();
+                if (now - lastUpdateTime > 80) {
+                  lastUpdateTime = now;
+                  emitProgress(song.title);
+                }
+              }
+              // If we received less than we asked for, we've hit the end of the file!
+              if (chunkArray.length < CHUNK_SIZE) {
+                 break;
+              }
             }
           }
 

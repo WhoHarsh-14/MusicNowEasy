@@ -1,19 +1,9 @@
-/**
- * GET /api/download-playlist?url=...
- *
- * SSE endpoint. Detects platform, extracts all songs, resolves each to
- * an /api/stream URL via cobalt in parallel batches of 20, and pushes
- * each resolved song to the browser the moment it's ready.
- *
- * Supported platforms: Spotify, YouTube, YouTube Music, Apple Music
- * SoundCloud: skipped (no stable client ID)
- * YouTube Data API: skipped (no API key) — YouTube playlists use direct video ID resolution
- */
-
 import { NextRequest } from 'next/server';
-import { detectPlatform, type RawSong } from '@/lib/extractors/detector';
+import { detectPlatform, platformLabels, type RawSong } from '@/lib/extractors/detector';
 import { extractSpotifyPlaylist } from '@/lib/extractors/spotify';
 import { extractAppleMusicPlaylist } from '@/lib/extractors/apple-music';
+import { extractMediaPlaylist } from '@/lib/extractors/media-playlist';
+import { extractPagalworld } from '@/lib/extractors/pagalworld';
 import { cobaltResolve, cobaltResolveYouTubeId } from '@/lib/cobalt';
 import { db } from '@/lib/db';
 import type { Song } from '@/types';
@@ -33,7 +23,7 @@ const CACHE_TTL: Record<string, number> = {
 };
 
 export async function GET(req: NextRequest) {
-  const urlParam = req.nextUrl.searchParams.get('url') ?? '';
+  const urlParam = req.nextUrl.searchParams.get('url')?.trim() ?? '';
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
@@ -53,7 +43,7 @@ export async function GET(req: NextRequest) {
         // ── Step 1: Detect platform ───────────────────────────────────────────
         const platform = detectPlatform(urlParam);
         if (platform === 'unknown') {
-          send({ type: 'error', message: 'Platform not supported. Supported: Spotify, YouTube, Apple Music.' });
+          send({ type: 'error', message: 'Supported sources: ' + Object.values(platformLabels).join(', ') + '.' });
           return;
         }
 
@@ -88,11 +78,12 @@ export async function GET(req: NextRequest) {
 
         if (platform === 'spotify') {
           rawSongs = await extractSpotifyPlaylist(urlParam);
-        } else if (platform === 'youtube' || platform === 'youtube-music') {
-          // No YouTube Data API key — extract video IDs from the playlist page HTML
-          rawSongs = await extractYouTubePlaylistFallback(urlParam);
         } else if (platform === 'apple-music') {
           rawSongs = await extractAppleMusicPlaylist(urlParam);
+        } else if (platform === 'pagalworld') {
+          rawSongs = await extractPagalworld(urlParam, req.signal);
+        } else {
+          rawSongs = await extractMediaPlaylist(urlParam, platform, req.signal);
         }
 
         if (rawSongs.length === 0) {
@@ -103,7 +94,7 @@ export async function GET(req: NextRequest) {
         // Deduplicate by title+artist to save Cobalt API calls
         const seen = new Set<string>();
         rawSongs = rawSongs.filter(s => {
-          const key = `${s.title}__${s.artist}`.toLowerCase();
+          const key = s.sourceTrackUrl ?? s.youtubeVideoId ?? `${s.title}__${s.artist}`.toLowerCase();
           if (seen.has(key)) return false;
           seen.add(key);
           return true;
@@ -121,11 +112,11 @@ export async function GET(req: NextRequest) {
 
           const batchResults = await Promise.allSettled(
             batch.map(async (raw) => {
-              // YouTube playlists: use direct video ID (no search, ~0ms overhead)
-              // All other platforms: use youtube-sr search
-              const audioUrl = raw.youtubeVideoId
-                ? await cobaltResolveYouTubeId(raw.youtubeVideoId)
-                : await cobaltResolve({ title: raw.title, artist: raw.artist });
+              const audioUrl = raw.sourceTrackUrl
+                ? `/api/source-audio?url=${encodeURIComponent(raw.sourceTrackUrl)}`
+                : raw.youtubeVideoId
+                  ? await cobaltResolveYouTubeId(raw.youtubeVideoId)
+                  : await cobaltResolve({ title: raw.title, artist: raw.artist === 'Unknown artist' ? '' : raw.artist });
 
               const song: Song = {
                 id: crypto.randomUUID(),
@@ -154,7 +145,7 @@ export async function GET(req: NextRequest) {
         send({ type: 'done' });
 
         // ── Step 5: Write to Supabase cache (non-blocking) ────────────────────
-        if (resolvedSongs.length > 0) {
+        if (!req.signal.aborted && resolvedSongs.length > 0) {
           db.playlistCache.create({
             data: {
               sourceUrl: urlParam,
@@ -182,84 +173,4 @@ export async function GET(req: NextRequest) {
       'X-Accel-Buffering': 'no',
     },
   });
-}
-
-/**
- * Fallback YouTube playlist extractor — no API key required.
- * Fetches the YouTube playlist page HTML and extracts video IDs + titles
- * using ytInitialData embedded in the page.
- */
-async function extractYouTubePlaylistFallback(url: string): Promise<RawSong[]> {
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      'Accept-Language': 'en-US,en;q=0.9',
-    },
-    signal: AbortSignal.timeout(20000),
-  });
-
-  if (!res.ok) {
-    throw new Error(`YouTube returned HTTP ${res.status}. Is this playlist public?`);
-  }
-
-  const html = await res.text();
-
-  // YouTube embeds ytInitialData as a JSON blob in the page
-  const match = html.match(/var ytInitialData\s*=\s*({[\s\S]+?});\s*<\/script>/);
-  if (!match) {
-    throw new Error('Could not parse YouTube playlist. Try a public playlist URL.');
-  }
-
-  let ytData: any;
-  try {
-    ytData = JSON.parse(match[1]);
-  } catch {
-    throw new Error('Could not parse YouTube playlist data.');
-  }
-
-  // Navigate through the deeply nested YouTube data structure
-  const contents =
-    ytData?.contents?.twoColumnBrowseResultsRenderer?.tabs?.[0]
-      ?.tabRenderer?.content?.sectionListRenderer?.contents?.[0]
-      ?.itemSectionRenderer?.contents?.[0]
-      ?.playlistVideoListRenderer?.contents ?? [];
-
-  const songs: RawSong[] = [];
-
-  for (const item of contents) {
-    const video = item?.playlistVideoRenderer;
-    if (!video) continue;
-
-    const title = video.title?.runs?.[0]?.text ?? video.title?.simpleText ?? 'Unknown';
-    if (title === 'Deleted video' || title === 'Private video') continue;
-
-    const videoId = video.videoId;
-    const artist = video.shortBylineText?.runs?.[0]?.text ?? '';
-    const thumbnailUrl = video.thumbnail?.thumbnails?.slice(-1)[0]?.url ?? '';
-    const durationMs = parseDuration(video.lengthText?.simpleText ?? '');
-
-    songs.push({
-      title,
-      artist,
-      albumArt: thumbnailUrl,
-      durationMs,
-      popularity: 0,
-      previewUrl: null,
-      youtubeVideoId: videoId, // ← key: skip search step entirely
-    });
-  }
-
-  if (songs.length === 0) {
-    throw new Error('No videos found in this YouTube playlist. Is it public and does it have videos?');
-  }
-
-  return songs;
-}
-
-function parseDuration(text: string): number {
-  // Parses "3:45" or "1:03:45" → milliseconds
-  const parts = text.split(':').map(Number);
-  if (parts.length === 2) return (parts[0] * 60 + parts[1]) * 1000;
-  if (parts.length === 3) return (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000;
-  return 0;
 }
