@@ -10,6 +10,7 @@ import { Pagination } from '@/components/Pagination';
 export default function Home() {
   const [query, setQuery] = useState('');
   const [count, setCount] = useState(20);
+  const importingLink = /^https?:\/\//i.test(query.trim());
   const { songs, status, statusMessage, error, curate, cancel, clear: clearResults } = useCurate();
   const { add, songs: playlistSongs, remove, clear, totalBytes } = usePlaylist();
   const { currentSong, isPlaying, playContext, toggle } = usePlayer();
@@ -44,7 +45,7 @@ export default function Home() {
       setResultsPage(1);
       curate(query, count);
       if (!playlistName.trim() || playlistName === 'EventBros Masterset') {
-        setPlaylistName(query.trim());
+        setPlaylistName(importingLink ? 'Imported Playlist' : query.trim());
       }
     }
   };
@@ -101,37 +102,40 @@ export default function Home() {
               <span className="material-symbols-outlined text-[24px]">search</span>
             </div>
             <input 
-              className="w-full h-14 bg-bg-raised border border-border text-text-primary pl-14 pr-4 rounded-lg focus:outline-none focus:border-primary-container focus:ring-1 focus:ring-primary-container transition-all font-body text-body-lg placeholder:text-text-tertiary" 
-              placeholder="Ask for any playlist... (e.g. 90s Bollywood romance)" 
+              className="w-full h-14 bg-bg-raised border border-border text-text-primary pl-14 pr-40 rounded-lg focus:outline-none focus:border-primary-container focus:ring-1 focus:ring-primary-container transition-all font-body text-body-lg placeholder:text-text-tertiary"
+              placeholder="Describe a playlist or paste a link"
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               disabled={status === 'curating'}
             />
             <div className="absolute inset-y-0 right-4 flex items-center gap-2">
-              <input 
-                type="number"
-                min={1}
-                max={1000}
-                value={count || ''}
-                onChange={(e) => {
-                  const val = parseInt(e.target.value);
-                  if (isNaN(val)) setCount(0 as any); // allow clearing input temporarily
-                  else if (val <= 1000) setCount(val);
-                }}
-                onBlur={() => {
-                  if (!count || count < 1) setCount(10);
-                  if (count > 0 && count <= 1000) {
-                    setResultsPage(1);
-                    curate(query, count);
-                    if (!playlistName.trim() || playlistName === 'EventBros Masterset') {
-                      setPlaylistName(query.trim());
+              {!importingLink && (
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  value={count || ''}
+                  onChange={(e) => {
+                    const val = parseInt(e.target.value);
+                    if (isNaN(val)) setCount(0 as any); // allow clearing input temporarily
+                    else if (val <= 1000) setCount(val);
+                  }}
+                  onBlur={event => {
+                    if (!count || count < 1) setCount(10);
+                    if (event.relatedTarget instanceof HTMLButtonElement && event.relatedTarget.type === 'submit') return;
+                    if (query.trim() && count > 0 && count <= 1000) {
+                      setResultsPage(1);
+                      curate(query, count);
+                      if (!playlistName.trim() || playlistName === 'EventBros Masterset') {
+                        setPlaylistName(query.trim());
+                      }
                     }
-                  }
-                }}
-                className="w-14 bg-surface-container-highest border border-border-strong text-text-secondary text-xs font-bold rounded px-2 h-8 outline-none focus:border-primary text-center [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                disabled={status === 'curating'}
-              />
+                  }}
+                  className="w-14 bg-surface-container-highest border border-border-strong text-text-secondary text-xs font-bold rounded px-2 h-8 outline-none focus:border-primary text-center [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                  disabled={status === 'curating'}
+                />
+              )}
               {status === 'curating' ? (
                 <button
                   type="button"
@@ -141,7 +145,7 @@ export default function Home() {
                   STOP
                 </button>
               ) : (
-                <button type="submit" className="hidden" />
+                <button type="submit" className="text-primary h-8 px-3 rounded text-xs font-bold" disabled={!query.trim()}>{importingLink ? "Import" : "Search"}</button>
               )}
             </div>
           </form>
@@ -267,7 +271,7 @@ export default function Home() {
         
         <div className="mb-6">
           <input 
-            className="w-full bg-transparent border-b border-border focus:border-primary text-h2 font-display font-semibold px-0 py-2 focus:ring-0 transition-all outline-none text-text-primary placeholder:text-text-tertiary" 
+            className="w-full bg-transparent border-b border-border focus:border-primary text-h2 font-display font-semibold px-0 py-2 focus:ring-0 transition-all outline-none text-text-primary placeholder:text-text-tertiary"
             placeholder="Enter Playlist Name" 
             type="text" 
             value={playlistName}

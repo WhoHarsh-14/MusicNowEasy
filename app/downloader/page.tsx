@@ -5,77 +5,35 @@ import { useDownloadPlaylist } from '@/hooks/useDownloadPlaylist';
 import { downloadPlaylist, DownloadProgress } from '@/lib/download';
 import DownloadModal from '@/components/DownloadModal';
 import type { Song } from '@/types';
+import { detectPlatform, platformLabels, type Platform } from '@/lib/extractors/detector';
 
-// ── Platform detection (client-side, for real-time input feedback) ──────────
-type PlatformInfo = {
-  id: string;
-  label: string;
-  color: string;
-  dotColor: string;
-  icon: string;
-  urlPattern: RegExp;
-  validPattern: RegExp;
-  invalidMsg?: string;
+const platformStyles: Record<Platform, { color: string; icon: string }> = {
+  spotify: { color: '#1DB954', icon: '🎵' },
+  youtube: { color: '#FF0000', icon: '▶' },
+  'youtube-music': { color: '#FF0000', icon: '♪' },
+  'apple-music': { color: '#FC3C44', icon: '♬' },
+  soundcloud: { color: '#FF7700', icon: '♪' },
+  bandcamp: { color: '#62B4CB', icon: '♪' },
+  mixcloud: { color: '#9F76FF', icon: '♪' },
+  pagalworld: { color: '#FFBF57', icon: '♪' },
 };
 
-const PLATFORMS: PlatformInfo[] = [
-  {
-    id: 'spotify',
-    label: 'Spotify',
-    color: '#1DB954',
-    dotColor: '#1DB954',
-    icon: '🎵',
-    urlPattern: /spotify\.com/,
-    validPattern: /spotify\.com\/playlist\//,
-    invalidMsg: 'This looks like a Spotify track or album — paste a playlist URL.',
-  },
-  {
-    id: 'youtube',
-    label: 'YouTube',
-    color: '#FF0000',
-    dotColor: '#FF0000',
-    icon: '▶',
-    urlPattern: /youtube\.com|youtu\.be/,
-    validPattern: /[?&]list=/,
-    invalidMsg: 'YouTube playlist URLs must contain ?list=...',
-  },
-  {
-    id: 'youtube-music',
-    label: 'YouTube Music',
-    color: '#FF0000',
-    dotColor: '#FF0000',
-    icon: '♪',
-    urlPattern: /music\.youtube\.com/,
-    validPattern: /[?&]list=/,
-  },
-  {
-    id: 'apple-music',
-    label: 'Apple Music',
-    color: '#FC3C44',
-    dotColor: '#FC3C44',
-    icon: '♬',
-    urlPattern: /music\.apple\.com/,
-    validPattern: /music\.apple\.com/,
-  },
-];
+const PLATFORMS = (Object.keys(platformLabels) as Platform[]).map(id => ({
+  id,
+  label: platformLabels[id],
+  ...platformStyles[id],
+}));
 
-function detectPlatformClient(url: string): { platform: PlatformInfo | null; isValid: boolean; message: string } {
-  if (!url || !url.startsWith('http')) return { platform: null, isValid: false, message: '' };
-
-  for (const p of PLATFORMS) {
-    if (p.urlPattern.test(url)) {
-      if (p.validPattern.test(url)) {
-        return { platform: p, isValid: true, message: `✓ ${p.label} playlist detected` };
-      }
-      return {
-        platform: p,
-        isValid: false,
-        message: p.invalidMsg ?? `This doesn't look like a ${p.label} playlist URL.`,
-      };
-    }
+function detectPlatformClient(url: string) {
+  if (!url.trim()) return { platform: null, isValid: false, message: '' };
+  try {
+    const id = detectPlatform(url);
+    const platform = PLATFORMS.find(item => item.id === id);
+    if (platform) return { platform, isValid: true, message: `✓ ${platform.label} source detected` };
+    return { platform: null, isValid: false, message: 'Platform not supported.' };
+  } catch (error) {
+    return { platform: null, isValid: false, message: (error as Error).message };
   }
-
-  return { platform: null, isValid: false, message: url.includes('http') ? 'Platform not supported.' : '' };
 }
 
 // ── Format helpers ────────────────────────────────────────────────────────────
@@ -254,7 +212,7 @@ export default function PlaylistDownloader() {
         {/* ── Page Header ──────────────────────────────────────── */}
         <div className="dl-header">
           <h1 className="dl-title">Playlist Downloader</h1>
-          <p className="dl-subtitle">Paste any playlist link to fetch and download all songs as ZIP</p>
+          <p className="dl-subtitle">Import tracks from a playlist or album and download them as a ZIP</p>
         </div>
 
         {/* ── URL Input ────────────────────────────────────────── */}
@@ -278,7 +236,7 @@ export default function PlaylistDownloader() {
               id="playlist-url-input"
               className="dl-input"
               type="url"
-              placeholder="Paste a Spotify, YouTube, or Apple Music playlist link..."
+              placeholder="Paste a playlist or album link..."
               value={inputUrl}
               onChange={e => setInputUrl(e.target.value)}
               onKeyDown={handleKeyDown}
@@ -316,7 +274,7 @@ export default function PlaylistDownloader() {
             <span className="dl-platforms-label">Supported:</span>
             {PLATFORMS.map(p => (
               <span key={p.id} className="dl-platform-pill">
-                <span className="dl-platform-dot" style={{ background: p.dotColor }} />
+                <span className="dl-platform-dot" style={{ background: p.color }} />
                 {p.label}
               </span>
             ))}
@@ -455,8 +413,7 @@ export default function PlaylistDownloader() {
         {!showResults && status === 'idle' && (
           <div className="dl-empty">
             <div className="dl-empty-icon">⬇</div>
-            <p className="dl-empty-text">Paste a playlist URL above to get started</p>
-            <p className="dl-empty-hint">Supports Spotify, YouTube, YouTube Music, and Apple Music playlists</p>
+            <p className="dl-empty-text">Paste a playlist or album link to get started</p>
           </div>
         )}
       </div>
